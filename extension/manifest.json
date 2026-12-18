@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Colab Bridge for AI Agents",
+  "short_name": "Colab Bridge",
+  "version": "1.0.0",
+  "minimum_chrome_version": "116",
+  "description": "Lets local AI agents (Claude, Codex, ...) read, run and manage the open Google Colab notebook via a local MCP server.",
+  "permissions": ["scripting", "alarms"],
+  "host_permissions": ["https://colab.research.google.com/*", "http://127.0.0.1:8765/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "Colab Bridge" },
+  "icons": { "16": "icons/16.png", "48": "icons/48.png", "128": "icons/128.png" }
+}

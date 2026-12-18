@@ -1,0 +1,14 @@
+{
+  "name": "colab-mcp-bridge",
+  "version": "1.0.0",
+  "description": "MCP server + Chrome extension that lets Claude Code, Codex and other AI agents run cells on your Google Colab GPU notebook. Zero dependencies.",
+  "type": "module",
+  "bin": { "colab-mcp-bridge": "server.mjs" },
+  "scripts": { "start": "node server.mjs", "test": "node --test test/server.test.mjs", "pack": "cd extension && zip -r ../colab-bridge-extension.zip . -x '*.DS_Store'" },
+  "engines": { "node": ">=18" },
+  "keywords": ["mcp", "model-context-protocol", "google-colab", "colab", "claude-code", "codex", "gpu", "chrome-extension", "ai-agent", "jupyter", "notebook"],
+  "repository": { "type": "git", "url": "git+https://github.com/irtiqa-research/colab-mcp-bridge.git" },
+  "homepage": "https://github.com/irtiqa-research/colab-mcp-bridge#readme",
+  "bugs": { "url": "https://github.com/irtiqa-research/colab-mcp-bridge/issues" },
+  "license": "Apache-2.0"
+}
