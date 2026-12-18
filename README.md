@@ -10,7 +10,7 @@ Your agent reads, writes, runs and debugs cells in the Colab notebook you alread
 ![MCP](https://img.shields.io/badge/MCP-streamable%20HTTP-purple.svg)
 ![Claude Code](https://img.shields.io/badge/Claude%20Code-skill%20included-orange.svg)
 
-[Quick start](#quick-start) · [Use cases](#what-you-can-do-with-it) · [Tools](#mcp-tools) · [Claude skill](#claude-skill-co-editor-mode) · [FAQ](#faq)
+[Quick start](#quick-start) · [My workflow](#my-workflow-mac-for-everything-colab-only-for-the-gpu) · [Use cases](#what-you-can-do-with-it) · [Comparison](#why-not-the-alternatives) · [Tools](#mcp-tools) · [Claude skill](#claude-skill-co-editor-mode) · [FAQ](#faq)
 
 </div>
 
@@ -28,7 +28,7 @@ With this bridge I give the agent an instruction and it does the loop itself: it
 Claude Code / Codex  ──MCP (HTTP, 127.0.0.1)──▶  server.mjs  ◀──long-poll──  Chrome extension  ──▶  your Colab tab (GPU)
 ```
 
-Colab has no public API, so the extension drives the notebook page you are signed in to. Nothing is exposed to the internet.
+The extension drives the notebook page you are already signed in to, so there is no API, key or cloud project to set up. Nothing is exposed to the internet.
 
 | | Colab MCP Bridge | Tunnel-based tools (Flask + ngrok/cloudflared) |
 |---|---|---|
@@ -38,6 +38,41 @@ Colab has no public API, so the extension drives the notebook page you are signe
 | Works on *your* open notebook, cells and variables | Yes | Separate runtime/shell |
 | Read, edit, add and run notebook cells | Yes | Usually shell/file only |
 | You see every change live | Yes, in your browser | No |
+
+## My workflow: Mac for everything, Colab only for the GPU
+
+I fine-tuned [PromptMate](https://huggingface.co/irtiqa-research/PromptMate), a small Qwen3-0.6B prompt-generation model, and I don't have enough GPU for training. So:
+
+- **On my Mac:** dataset building and cleaning, editing the `.py` files, evaluation, GGUF export and everything after training. My own editor, my own files, my own tools. Editing code in the Colab browser UI is slow and I don't want to live in it.
+- **On Colab:** only the GPU-heavy training step.
+- **The bridge:** my agent, running on the Mac, sends the training cell to the Colab GPU, watches the log, reads errors and fixes them, then I carry on locally.
+
+If you have a laptop you like and no GPU, this is the setup the bridge is made for.
+
+## Why not the alternatives?
+
+| Option | What gets in the way |
+|---|---|
+| **Gemini inside Colab** | It lives in Colab's editor, so you work in the browser. Your Mac editor, files, git and your own agent (Claude Code, Codex) stay out of the loop. The bridge lets the agent you already use drive the notebook. |
+| **Claude in Chrome / browser-automation agents** | They read screenshots or whole pages to find buttons, which burns a lot of tokens on every step. The bridge calls the notebook directly and returns only the text you ask for (a cell, or the lines matching `grep`). |
+| **Tunnel-based Colab tools** (Flask + ngrok/cloudflared, API keys) | Long setup and extra dependencies, and you create keys or a public URL and hand access to a service. The bridge has no dependencies, no API key and nothing public. |
+| **Official Colab MCP** | Different job, see below. |
+
+### Compared with the official Colab MCP
+
+Google runs an MCP server at `colaboratory.googleapis.com/mcp`. I checked its live tool list: 10 tools (`create_runtime`, `create_session`, `delete_session`, `execute_code`, `get_subscription`, `list_sessions`, `delete_runtime`, `get_runtime`, `list_runtimes`, `list_runtime_specs`). It manages **runtimes and kernel sessions** and runs Python on them.
+
+| | Official Colab MCP | Colab MCP Bridge |
+|---|---|---|
+| **Role** | Runs code on a runtime, in the background | **Co-editor** of the notebook you have open |
+| Works on | Runtimes and Jupyter kernel sessions | Notebook cells: read, edit, add, delete, run, outputs |
+| You see the agent's work | Only as code results, no notebook changes | Live, as cells in your notebook |
+| Setup | Google Cloud project, enable the API, set up auth, refresh tokens | Load the extension, run `node server.mjs`. About two minutes. |
+| Needs a browser tab | No, runs in the background | Yes, Chrome with the notebook open |
+| Creates / deletes runtimes, picks GPU type | Yes | No, uses the runtime your notebook has |
+| Your data and credentials | Calls go to Google's endpoint under a cloud identity | Local only, uses the Google session already in your browser |
+
+**Use the official one** for unattended or headless jobs and for creating runtimes. **Use the bridge** when you want an agent to work *with you* inside a notebook and you don't want any cloud setup. They solve different problems and you can use both.
 
 ## What you can do with it
 
@@ -128,12 +163,15 @@ Colab has no public API, so the extension drives the notebook page you are signe
 - **240 s per `colab_run`:** Chrome stops extension workers after about 5 minutes. For longer jobs, poll with `colab_read`. The skill does this for you.
 - **`input()` and interactive widgets** block a cell; the agent cannot answer them.
 - **One notebook at a time:** the pin from `colab_use` is shared by the whole server, and the extension runs one job at a time. One agent can switch between tabs one after another. Two agent sessions working on two notebooks at the same time would overwrite each other's pin, so don't do that yet (see the [roadmap](#roadmap)).
-- **Unofficial:** Colab has no public API. If a Colab update breaks something, the fix is usually in `extension/page.js` only.
+- **Unofficial:** it drives the Colab web page, not a Google API. If a Colab update breaks something, the fix is usually in `extension/page.js` only.
 
 ## FAQ
 
 **Is there an official Colab API for AI agents?**
-No. This bridge drives the Colab web UI through a Chrome extension.
+Yes, an official Colab MCP server exists for managing runtimes and running code in the background (see the comparison above). This bridge is different: it drives the notebook you have open, as a co-editor, with no cloud setup.
+
+**Colab already has Gemini. Why use this?**
+Gemini works inside Colab's browser editor. The bridge lets the agent you already use on your own machine (Claude Code, Codex) work on the notebook, so you keep your local editor, files and workflow, and use Colab only for the GPU.
 
 **Does it work with Cursor, Windsurf, VS Code, Gemini CLI or Claude Desktop?**
 Any client that supports MCP over streamable HTTP should work. Claude Code and Codex are tested.
