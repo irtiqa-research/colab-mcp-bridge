@@ -50,4 +50,8 @@ test('colab_use pins jobs to the notebook path, without authuser/scrollTo', asyn
   assert.equal(job.tab, '/drive/abc123');
   assert.match(r.result.content[0].text, /idle/);
 });
+test('a second server on the same port exits cleanly instead of crashing', async () => {
+  const dup = spawn('node', ['server.mjs'], { env: { ...process.env, PORT: String(PORT) }, stdio: 'ignore' });
+  assert.equal(await new Promise((r) => dup.on('exit', r)), 0);
+});
 test.after(() => srv.kill());

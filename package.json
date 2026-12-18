@@ -1,7 +1,7 @@
 {
   "name": "colab-mcp-bridge",
   "version": "1.0.0",
-  "description": "MCP server + Chrome extension that lets Claude Code, Codex and other AI agents run cells on your Google Colab GPU notebook. Zero dependencies.",
+  "description": "Let AI coding agents work directly inside your existing Google Colab notebook, using its GPU, while you retain control of your local development workflow.",
   "type": "module",
   "bin": { "colab-mcp-bridge": "server.mjs" },
   "scripts": { "start": "node server.mjs", "test": "node --test test/server.test.mjs", "pack": "cd extension && zip -r ../colab-bridge-extension.zip . -x '*.DS_Store'" },

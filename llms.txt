@@ -1,9 +1,12 @@
-# Colab MCP Bridge
+# Colab MCP Bridge: an AI co-editor for Google Colab
 
-> MCP server (Node 18+, zero dependencies) plus a Chrome extension that lets AI agents such as Claude Code and Codex read, edit and run cells in an open Google Colab notebook, using its GPU runtime.
+> Let AI coding agents work directly inside your existing Google Colab notebook, using its GPU, while you retain control of your local development workflow.
+
+An MCP server (Node 18+, zero dependencies) plus a Chrome extension. Agents such as Claude Code and Codex read, edit and run cells in the notebook you have open, as a co-editor.
 
 ## Docs
-- [README](README.md): setup, tools, security, FAQ
+- [README](README.md): overview, tools, security, FAQ
+- [docs/INSTALL.md](docs/INSTALL.md): installation, verification, troubleshooting, updating
 - [server.mjs](server.mjs): MCP server over streamable HTTP on 127.0.0.1:8765/mcp
 - [skills/colab-notebook/SKILL.md](skills/colab-notebook/SKILL.md): agent rules (ask for the tab URL, read all cells first, use ! or %%bash)
 - [extension/page.js](extension/page.js): Colab DOM driver (the only file to fix if Colab changes)

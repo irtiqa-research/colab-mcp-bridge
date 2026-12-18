@@ -9,7 +9,7 @@ let nextId = 1, lastPoll = 0, target = ''; // target: notebook URL path the user
 const nbKey = (u = '') => { try { return new URL(u).pathname; } catch { return u.trim(); } }; // drops ?authuser= and #scrollTo=
 
 function call(cmd, args = {}, ms = 180000) {
-  if (Date.now() - lastPoll > 60000) throw new Error('Chrome extension not connected. Load colab-bridge/extension in chrome://extensions and open the Colab tab.');
+  if (Date.now() - lastPoll > 60000) throw new Error('Chrome extension not connected. Load the extension folder in chrome://extensions, then open the Colab tab.');
   return new Promise((resolve, reject) => {
     const id = nextId++, job = { id, cmd, args, tab: target };
     const t = setTimeout(() => { pending.delete(id); reject(new Error('timed out waiting for Colab')); }, ms);
@@ -75,7 +75,9 @@ const body = (req) => new Promise((resolve, reject) => {
   req.on('error', reject);
 });
 
-http.createServer((req, res) => handle(req, res).catch(() => { if (!res.headersSent) res.writeHead(400); res.end(); })).listen(PORT, '127.0.0.1', () => console.error(`colab-bridge MCP on http://127.0.0.1:${PORT}/mcp`));
+http.createServer((req, res) => handle(req, res).catch(() => { if (!res.headersSent) res.writeHead(400); res.end(); }))
+  .on('error', (e) => { if (e.code !== 'EADDRINUSE') throw e; console.error(`colab-bridge already running on port ${PORT}`); process.exit(0); }) // lets agents/hooks start it blindly
+  .listen(PORT, '127.0.0.1', () => console.error(`colab-bridge MCP on http://127.0.0.1:${PORT}/mcp`));
 
 async function handle(req, res) {
   const origin = req.headers.origin || '';

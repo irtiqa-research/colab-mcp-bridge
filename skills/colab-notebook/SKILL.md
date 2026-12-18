@@ -7,6 +7,20 @@ description: Work in the user's open Google Colab notebook through the Colab MCP
 
 You edit a notebook the user also has open. Treat it like a shared research document: read before you write, never surprise them.
 
+## 0. Make sure the bridge server is running
+
+Do this before any other `colab_*` call, every time the user asks you to work in Colab.
+
+1. Check it: `curl -s -m 2 http://127.0.0.1:8765/health`
+   - `{"extension":true}`: the server and the Chrome extension are both up. Continue with section 1.
+   - `{"extension":false}`: the server is up but Chrome is not connected. Tell the user to open their Colab notebook in Chrome and check that the extension badge says ON. Check again, and don't continue until it says `true`.
+   - No answer: the server is not running. Start it.
+2. Start it (only when there was no answer): run `node server.mjs` from the colab-mcp-bridge folder, as a background command so it keeps running. If you don't know where that folder is, ask the user. Starting it is safe even if it is already running, because a second copy exits quietly.
+3. Check `/health` again. If the `colab_*` tools still fail right after you started the server, tell the user to reconnect the MCP server (run `/mcp` in Claude Code), because you can't do that yourself.
+4. Leave the server running when you finish. Don't kill a server you didn't start.
+
+The default port is 8765. If the user set `PORT`, use that port in the commands above.
+
 ## 1. Find the right notebook first
 
 1. Ask the user: **"What is the URL of the Colab tab you want me to work in?"** Do not guess, even if only one tab seems open.
