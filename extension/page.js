@@ -1,145 +1,259 @@
-// Injected into the Colab tab's MAIN world by background.js. Defines window.__cb(cmd, args).
-// Uses colab.global.notebook (internal, unminified names only) + Runtime-menu clicks, so it survives most UI updates.
+/**
+ * Runs inside the Colab tab (MAIN world); injected by background.js.
+ * Defines window.__cb(cmd, args), which executes one command and returns plain JSON.
+ *
+ * It uses Colab's internal `colab.global.notebook` object (unminified names only)
+ * plus clicks on the Runtime menu, so it survives most UI updates.
+ */
 (() => {
-  const nb = () => { const n = window.colab?.global?.notebook; if (!n) throw new Error('Colab notebook is still loading'); return n; };
+  // ───────────────────────── Small helpers ─────────────────────────
+
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const deep = (root, acc = []) => {
-    for (const e of root.querySelectorAll('*')) { if (e.shadowRoot) deep(e.shadowRoot, acc); acc.push(e); }
-    return acc;
-  };
-  const leafText = (re) => deep(document).filter((e) => !e.childElementCount && re.test(e.textContent.trim()));
+
+  /** Colab's notebook object, or an error while the page is still loading. */
+  function notebook() {
+    const nb = window.colab?.global?.notebook;
+    if (!nb) throw new Error('Colab notebook is still loading');
+    return nb;
+  }
+
+  /** Every element under `root`, including inside shadow DOMs. */
+  function allElements(root, found = []) {
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) allElements(el.shadowRoot, found);
+      found.push(el);
+    }
+    return found;
+  }
+
+  /** Elements with no children whose text matches `regex`. */
+  const findByText = (regex) => allElements(document).filter((el) => !el.childElementCount && regex.test(el.textContent.trim()));
+
+  /** Real-looking click; plain .click() is ignored by some Colab widgets. */
   const click = (el) => ['mousedown', 'mouseup', 'click'].forEach((t) => el.dispatchEvent(new MouseEvent(t, { bubbles: true, composed: true })));
 
-  const up = (el, tag) => { for (let n = el; n; n = n.parentNode || n.host) if (n.tagName === tag) return n; return null; };
-  const idx = (k) => { const c = nb().cells; const i = typeof k === 'number' ? k : /^\d+$/.test(k) ? +k : c.findIndex((x) => x.cellId === k); if (!c[i]) throw new Error('no such cell: ' + k); return i; };
-  const runBtn = (c) => click(c.runButton.shadowRoot.querySelector('button'));
-  const pend = (c) => (typeof c.isPending === 'function' ? c.isPending() : !!c.isPending);
-  const isRun = (c) => c.isRunning() || pend(c);
-  const type = (c) => (c.element_.classList.contains('code') ? 'code' : 'markdown');
-  const tail = (s, n) => (s.length > n ? `…[${s.length - n} chars cut]\n` + s.slice(-n) : s);
-  const head = (s, n) => (s.length > n ? s.slice(0, n) + `\n…[${s.length - n} chars cut]` : s);
+  /** Nearest ancestor (crossing shadow roots) with this tag name. */
+  function closestTag(el, tag) {
+    for (let n = el; n; n = n.parentNode || n.host) if (n.tagName === tag) return n;
+    return null;
+  }
 
-  const view = (c, i, o = {}) => {
-    const r = { i, id: c.cellId, type: type(c), code: head(c.getText(), o.maxCode || 6000) };
-    if (type(c) === 'code') {
-      r.n = c.getExecutionCount() || null;
-      r.state = c.isRunning() ? 'running' : pend(c) ? 'queued' : c.lastExecutionFailed ? 'error' : 'idle';
-      if (o.out !== false) {
-        let t = (c.outputArea?.element_?.innerText || '').trim();
-        if (o.grep) { // only matching lines (max 200, 300 chars each): cheap way to dig through huge logs
-          const re = new RegExp(o.grep, 'i');
-          t = t.split('\n').filter((l) => re.test(l)).slice(0, 200).map((l) => l.slice(0, 300)).join('\n');
-        }
-        r.out = o.head ? head(t, o.head) : tail(t, o.maxOut || 4000);
-      }
+  const tail = (s, n) => (s.length > n ? `…[${s.length - n} chars cut]\n${s.slice(-n)}` : s);
+  const head = (s, n) => (s.length > n ? `${s.slice(0, n)}\n…[${s.length - n} chars cut]` : s);
+
+  // ───────────────────────── Cells ─────────────────────────
+
+  /** Turn a cell reference (number, "3" or a cell id) into an index. */
+  function cellIndex(ref) {
+    const cells = notebook().cells;
+    const i = typeof ref === 'number' ? ref : /^\d+$/.test(ref) ? +ref : cells.findIndex((c) => c.cellId === ref);
+    if (!cells[i]) throw new Error('no such cell: ' + ref);
+    return i;
+  }
+
+  const getCell = (ref) => notebook().cells[cellIndex(ref)];
+  const cellType = (c) => (c.element_.classList.contains('code') ? 'code' : 'markdown');
+  const isQueued = (c) => (typeof c.isPending === 'function' ? c.isPending() : !!c.isPending);
+  const isBusy = (c) => c.isRunning() || isQueued(c);
+  const cellOutputText = (c) => (c.outputArea?.element_?.innerText || '').trim();
+  const clickRun = (c) => click(c.runButton.shadowRoot.querySelector('button'));
+
+  /** Keep only lines matching `pattern` (max 200 lines, 300 chars each): cheap way to dig through huge logs. */
+  function grepLines(text, pattern) {
+    const re = new RegExp(pattern, 'i');
+    return text.split('\n').filter((l) => re.test(l)).slice(0, 200).map((l) => l.slice(0, 300)).join('\n');
+  }
+
+  /**
+   * Plain-data snapshot of a cell.
+   * @param opts.maxCode  max code chars   @param opts.out  false = skip output
+   * @param opts.maxOut   last N output chars (default 4000)   @param opts.head  first N output chars
+   * @param opts.grep     only matching output lines
+   */
+  function describeCell(c, i, opts = {}) {
+    const info = { i, id: c.cellId, type: cellType(c), code: head(c.getText(), opts.maxCode || 6000) };
+    if (info.type !== 'code') return info;
+
+    info.n = c.getExecutionCount() || null;
+    info.state = c.isRunning() ? 'running' : isQueued(c) ? 'queued' : c.lastExecutionFailed ? 'error' : 'idle';
+    if (opts.out !== false) {
+      let text = cellOutputText(c);
+      if (opts.grep) text = grepLines(text, opts.grep);
+      info.out = opts.head ? head(text, opts.head) : tail(text, opts.maxOut || 4000);
     }
-    return r;
-  };
+    return info;
+  }
 
-  async function menu(re) {
+  /** Wait until the cell stops running or `timeoutSec` passes. Returns true if it finished. */
+  async function waitUntilDone(c, timeoutSec) {
+    const deadline = Date.now() + timeoutSec * 1000;
+    await sleep(400); // give Colab time to mark the cell as queued
+    while (isBusy(c) && Date.now() < deadline) await sleep(500);
+    return !isBusy(c);
+  }
+
+  /** Create a cell through the toolbar button, fill it, optionally run it. */
+  async function addCell(kind, text, afterRef, run) {
+    const nb = notebook();
+    const idsBefore = new Set(nb.cells.map((c) => c.cellId));
+
+    const anchor = afterRef == null ? nb.cells[nb.cells.length - 1] : getCell(afterRef);
+    if (anchor) nb.focusCell(anchor.cellId); // new cell is inserted after the focused one
+    await sleep(300);
+
+    const label = kind === 'markdown' ? /^\+?\s*Text$/ : /^\+?\s*Code$/;
+    const button = findByText(label).find((el) => !el.closest('.cell'));
+    if (!button) throw new Error('toolbar add button not found');
+    click(button.closest('button, md-text-button, [role=button]') || button);
+    await sleep(600);
+
+    const cell = nb.cells.find((c) => !idsBefore.has(c.cellId));
+    if (!cell) throw new Error('cell not created');
+    cell.setText(text || '');
+    if (run && kind === 'code') clickRun(cell);
+    return cell;
+  }
+
+  // ───────────────────────── Runtime menu & dialogs ─────────────────────────
+
+  /** Click the Runtime menu item whose label matches `regex`. */
+  async function clickRuntimeMenu(regex) {
     document.querySelector('#runtime-menu-button').click();
     await sleep(300);
-    const it = [...document.querySelectorAll('#runtime-menu [role=menuitem], #runtime-menu .goog-menuitem')].find((e) => re.test(e.innerText.trim()));
-    if (!it) throw new Error('menu item not found: ' + re);
-    click(it);
+    const items = document.querySelectorAll('#runtime-menu [role=menuitem], #runtime-menu .goog-menuitem');
+    const item = [...items].find((el) => regex.test(el.innerText.trim()));
+    if (!item) throw new Error('menu item not found: ' + regex);
+    click(item);
     await sleep(500);
   }
 
-  async function confirmDialog() { // Colab asks "Are you sure?" on restart
-    for (let t = 0; t < 8; t++) {
-      const b = leafText(/^(Yes|Restart|Restart session|OK)$/i).map((e) => e.closest('button, md-text-button, md-filled-button, [role=button]') || e)[0];
-      if (b) { click(b); return true; }
+  /** Colab asks "Are you sure?" on restart; click through it. Returns whether a button was found. */
+  async function confirmDialog() {
+    for (let tries = 0; tries < 8; tries++) {
+      const button = findByText(/^(Yes|Restart|Restart session|OK)$/i)
+        .map((el) => el.closest('button, md-text-button, md-filled-button, [role=button]') || el)[0];
+      if (button) { click(button); return true; }
       await sleep(250);
     }
     return false;
   }
 
-  // Opens Runtime resources panel via the RAM/Disk button of the connect button (toggle), reads it, restores it.
-  async function resources() {
-    const find = () => deep(document).find((e) => e.tagName === 'COLAB-USAGE-DISPLAY');
-    let ud = find(), btn = null;
-    const opened = !ud;
-    if (opened) {
-      btn = up(deep(document).find((e) => e.classList?.contains('screenreader-only') && /RAM:/.test(e.textContent)), 'MD-TEXT-BUTTON');
-      if (!btn) return null; // not connected: no RAM/Disk button yet
-      btn.click();
-      for (let i = 0; i < 25 && !(ud = find()); i++) await sleep(150);
-      if (!ud) return null;
+  // ───────────────────────── Resources (RAM / GPU / disk) ─────────────────────────
+
+  const RESOURCE_KEYS = { 'System RAM': 'ram', 'GPU RAM': 'gpu_ram', Disk: 'disk' };
+
+  /**
+   * Reads the Colab resources panel. If it was closed, opens it first and closes it again.
+   * Returns { ram, gpu_ram, disk, backend } or null when no runtime is connected.
+   */
+  async function readResources() {
+    const findPanel = () => allElements(document).find((el) => el.tagName === 'COLAB-USAGE-DISPLAY');
+    let panel = findPanel();
+    let toggle = null;
+    const weOpenedIt = !panel;
+
+    if (weOpenedIt) {
+      const label = allElements(document).find((el) => el.classList?.contains('screenreader-only') && /RAM:/.test(el.textContent));
+      toggle = label && closestTag(label, 'MD-TEXT-BUTTON');
+      if (!toggle) return null; // not connected: no RAM/Disk button yet
+      toggle.click();
+      for (let i = 0; i < 25 && !(panel = findPanel()); i++) await sleep(150);
+      if (!panel) return null;
     }
-    const sparks = () => [...ud.shadowRoot.querySelectorAll('colab-usage-sparkline')].map((s) => (s.shadowRoot?.textContent || '').replace(/\s+/g, ' ').trim());
-    for (let i = 0; i < 20 && !(sparks().length && sparks().every((t) => /\d/.test(t))); i++) await sleep(150);
-    const r = {};
-    for (const t of sparks()) {
-      const m = t.match(/^(System RAM|GPU RAM|Disk)\s+([\d.]+) \/ ([\d.]+) (\w+)/);
-      if (m) r[{ 'System RAM': 'ram', 'GPU RAM': 'gpu_ram', Disk: 'disk' }[m[1]]] = `${m[2]}/${m[3]} ${m[4]}`;
+
+    const sparklineTexts = () => [...panel.shadowRoot.querySelectorAll('colab-usage-sparkline')]
+      .map((s) => (s.shadowRoot?.textContent || '').replace(/\s+/g, ' ').trim());
+    const loaded = () => sparklineTexts().length && sparklineTexts().every((t) => /\d/.test(t));
+    for (let i = 0; i < 20 && !loaded(); i++) await sleep(150);
+
+    const resources = {};
+    for (const text of sparklineTexts()) {
+      const m = text.match(/^(System RAM|GPU RAM|Disk)\s+([\d.]+) \/ ([\d.]+) (\w+)/);
+      if (m) resources[RESOURCE_KEYS[m[1]]] = `${m[2]}/${m[3]} ${m[4]}`;
     }
-    r.backend = ud.shadowRoot.querySelector('.label')?.textContent.trim();
-    if (opened) btn.click(); // restore: panel was closed before
-    return r;
+    resources.backend = panel.shadowRoot.querySelector('.label')?.textContent.trim();
+
+    if (weOpenedIt) toggle.click(); // restore: the panel was closed before
+    return resources;
   }
 
-  async function waitDone(c, timeout) {
-    const end = Date.now() + timeout * 1000;
-    await sleep(400);
-    while (isRun(c) && Date.now() < end) await sleep(500);
-    return !isRun(c);
+  /** e.g. "T4 (Python 3)" -> "T4". Ignores icon-font ligature text ("dns") before the name. */
+  function readAccelerator() {
+    const raw = allElements(document)
+      .filter((el) => /^\s*\S+ \(Python 3\)\s*$/.test(el.textContent))
+      .sort((a, b) => a.textContent.length - b.textContent.length)[0]?.textContent.trim();
+    return raw && (raw.match(/([A-Z][A-Za-z0-9-]*) \(Python 3\)$/) || [])[1];
   }
 
-  async function add(kind, text, after, run) {
-    const n = nb(), before = new Set(n.cells.map((c) => c.cellId));
-    const at = after == null ? n.cells.length - 1 : idx(after);
-    if (n.cells[at]) n.focusCell(n.cells[at].cellId); await sleep(300);
-    const label = kind === 'markdown' ? /^\+?\s*Text$/ : /^\+?\s*Code$/;
-    const btn = leafText(label).find((e) => !e.closest('.cell'));
-    if (!btn) throw new Error('toolbar add button not found');
-    click(btn.closest('button, md-text-button, [role=button]') || btn);
-    await sleep(600);
-    const c = n.cells.find((x) => !before.has(x.cellId));
-    if (!c) throw new Error('cell not created');
-    c.setText(text || '');
-    if (run && kind === 'code') runBtn(c);
-    return c;
-  }
+  // ───────────────────────── Commands (one per MCP tool) ─────────────────────────
 
-  const cmds = {
-    cells: ({ out = false, maxCode } = {}) => nb().cells.map((c, i) => view(c, i, { out, maxCode })),
-    read: ({ cell, maxOut, maxCode, grep, head } = {}) => view(nb().cells[idx(cell)], idx(cell), { maxOut, maxCode, grep, head }),
+  const commands = {
+    cells: ({ out = false, maxCode } = {}) => notebook().cells.map((c, i) => describeCell(c, i, { out, maxCode })),
+
+    read: ({ cell, maxOut, maxCode, grep, head } = {}) => describeCell(getCell(cell), cellIndex(cell), { maxOut, maxCode, grep, head }),
+
     async status() {
-      const n = nb(), cells = n.cells;
-      const raw = deep(document).filter((e) => /^\s*\S+ \(Python 3\)\s*$/.test(e.textContent)).sort((x, y) => x.textContent.length - y.textContent.length)[0]?.textContent.trim();
-      const acc = raw && (raw.match(/([A-Z][A-Za-z0-9-]*) \(Python 3\)$/) || [])[1]; // strips the icon-font ligature text ("dns") before the name
+      const { cells, kernel } = notebook();
+      const indexesWhere = (test) => cells.map((c, i) => (test(c) ? i : -1)).filter((i) => i >= 0);
       return {
-        kernel: n.kernel.getState(),
-        running: cells.map((c, i) => (c.isRunning() ? i : -1)).filter((i) => i >= 0),
-        queued: cells.map((c, i) => (pend(c) && !c.isRunning() ? i : -1)).filter((i) => i >= 0),
-        ...(await resources().catch(() => null)), accelerator: acc, cellCount: cells.length,
+        kernel: kernel.getState(),
+        running: indexesWhere((c) => c.isRunning()),
+        queued: indexesWhere((c) => isQueued(c) && !c.isRunning()),
+        ...(await readResources().catch(() => null)),
+        accelerator: readAccelerator(),
+        cellCount: cells.length,
       };
     },
+
     async run({ cell, wait = false, timeout = 120 }) {
-      const c = nb().cells[idx(cell)];
-      if (type(c) !== 'code') throw new Error('not a code cell');
-      runBtn(c);
-      if (wait) await waitDone(c, timeout);
-      return view(c, idx(cell));
+      const c = getCell(cell);
+      if (cellType(c) !== 'code') throw new Error('not a code cell');
+      clickRun(c);
+      if (wait) await waitUntilDone(c, timeout);
+      return describeCell(c, cellIndex(cell));
     },
-    run_all() { nb().runAll(); return { ok: true }; },
-    async stop() { await menu(/^Interrupt execution/); return { ok: true }; },
-    async restart({ run_all = false } = {}) { await menu(run_all ? /^Restart session and run all/ : /^Restart session$/); return { ok: true, confirmed: await confirmDialog() }; },
-    async add({ type: kind = 'code', text, after, run = false }) {
-      const c = await add(kind, text, after, run);
-      return view(c, nb().cells.indexOf(c));
+
+    run_all() { notebook().runAll(); return { ok: true }; },
+
+    async stop() { await clickRuntimeMenu(/^Interrupt execution/); return { ok: true }; },
+
+    async restart({ run_all = false } = {}) {
+      await clickRuntimeMenu(run_all ? /^Restart session and run all/ : /^Restart session$/);
+      return { ok: true, confirmed: await confirmDialog() };
     },
-    edit({ cell, text }) { const c = nb().cells[idx(cell)]; c.setText(text); return view(c, idx(cell), { out: false }); },
-    delete({ cell }) { const c = nb().cells[idx(cell)]; nb().removeCells([c]); return { ok: true }; },
+
+    async add({ type = 'code', text, after, run = false }) {
+      const cell = await addCell(type, text, after, run);
+      return describeCell(cell, notebook().cells.indexOf(cell));
+    },
+
+    edit({ cell, text }) {
+      const c = getCell(cell);
+      c.setText(text);
+      return describeCell(c, cellIndex(cell), { out: false });
+    },
+
+    delete({ cell }) { notebook().removeCells([getCell(cell)]); return { ok: true }; },
+
+    /** Lists a directory by running a temporary Python cell, which is removed afterwards. */
     async files({ path = '/content' }) {
-      const py = `import os\np=${JSON.stringify(path)}\nfor e in sorted(os.scandir(p),key=lambda e:e.name):\n s=e.stat()\n print(('d' if e.is_dir() else 'f'),s.st_size,e.name)`;
-      const c = await add('code', py, null, true);
-      await waitDone(c, 60);
-      const out = (c.outputArea?.element_?.innerText || '').trim();
-      nb().removeCells([c]); // temp cell must not stay in the notebook
-      return { path, entries: out };
+      const python = [
+        'import os',
+        `p=${JSON.stringify(path)}`,
+        'for e in sorted(os.scandir(p),key=lambda e:e.name):',
+        ' s=e.stat()',
+        " print(('d' if e.is_dir() else 'f'),s.st_size,e.name)",
+      ].join('\n');
+      const temp = await addCell('code', python, null, true);
+      await waitUntilDone(temp, 60);
+      const entries = cellOutputText(temp);
+      notebook().removeCells([temp]); // the temp cell must not stay in the notebook
+      return { path, entries };
     },
   };
 
-  window.__cb = async (cmd, args) => { if (!cmds[cmd]) throw new Error('unknown cmd ' + cmd); return await cmds[cmd](args || {}); };
+  window.__cb = async (cmd, args) => {
+    if (!commands[cmd]) throw new Error('unknown cmd ' + cmd);
+    return commands[cmd](args || {});
+  };
 })();
